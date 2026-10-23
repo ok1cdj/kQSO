@@ -157,7 +157,8 @@ class Session {
     this.joined = 0
     this.left = 0
     this.sort = 'km'
-    this.decoder = new TextDecoder('iso-8859-1')
+    // ON4KST sends UTF-8 (RenÃ© = René read as Latin-1); stream: a character may span two chunks.
+    this.decoder = new TextDecoder('utf-8')
     this.q('.go').onclick = () => (this.ws ? this.close() : this.open())
     this.q('.del').onclick = () => { this.close(); root.remove() }
     this.q('.send').onclick = () => this.sendInput()
@@ -180,6 +181,7 @@ class Session {
     this.users.clear()
     this.listDone = false
     this.ue = ''
+    this.decoder = new TextDecoder('utf-8')
     this.rawText = ''
     this.msgLines = []
     this.joined = 0
@@ -191,7 +193,7 @@ class Session {
     ws.binaryType = 'arraybuffer'
     this.ws = ws
     this.q('.go').textContent = 'Odpojit'
-    ws.onmessage = (e) => this.onData(this.decoder.decode(new Uint8Array(e.data)), pass)
+    ws.onmessage = (e) => this.onData(this.decoder.decode(new Uint8Array(e.data), { stream: true }), pass)
     ws.onclose = (e) => {
       this.ws = undefined
       this.q('.go').textContent = 'Připojit'
