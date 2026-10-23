@@ -22,10 +22,11 @@ DEV=1 node server.mjs      # http://localhost:8787/ — test page, up to 4 login
 
 The test page (`test.html`, served only with `DEV=1`) shows, per login:
 - the station list built from the pushed frames (`UA0` / `UA5` / `UM3` / `US4` / `UR6`);
-- `/SHUSER` sent 1 s after login and every 5 min (as in Tučňák), with its raw answer
-  and a comparison against the list;
+  port 23001 has no list command, so there's no polling;
+- the list size next to the `UE` frame (that number counts registered users, not online);
 - new stations highlighted;
-- the messages, with sending (`@CALL text` → `/CQ CALL text`).
+- the messages, with sending (`@CALL text` → `/CQ CALL text`);
+- copyable text outputs.
 
 ## Deploy (VPS, Caddy on the host)
 
