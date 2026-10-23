@@ -1,0 +1,20 @@
+# ON4KST relay behind Caddy on the host (Caddyfile.example). Own compose project = its own
+# network, no volumes: other containers on the VPS can't be reached from here.
+services:
+  kst-relay:
+    build: .
+    image: kqso-kst-relay
+    restart: unless-stopped
+    environment:
+      ORIGINS: https://kqso.ok1cdj.com
+      TRUST_PROXY: '1' # client IP from Caddy's X-Forwarded-For
+    ports:
+      - '127.0.0.1:8787:8787' # only Caddy on this host reaches it
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 128m
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options: { max-size: 5m, max-file: '3' }

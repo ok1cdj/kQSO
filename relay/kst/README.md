@@ -26,3 +26,29 @@ The test page (`test.html`, served only with `DEV=1`) shows, per login:
   and a comparison against the list;
 - new stations highlighted;
 - the messages, with sending (`@CALL text` → `/CQ CALL text`).
+
+## Deploy (VPS, Caddy on the host)
+
+1. DNS: an `A` record (and `AAAA` if any) `kst.kqso.ok1cdj.com` → the VPS.
+2. On the VPS, in a copy of `relay/kst/`:
+   ```sh
+   docker compose up -d --build
+   docker compose ps          # healthy
+   curl -s 127.0.0.1:8787/health
+   ```
+3. Add the `Caddyfile.example` block to the Caddyfile, then `sudo systemctl reload caddy`.
+4. Check from outside: `curl -s https://kst.kqso.ok1cdj.com/health` → `ok 0`.
+
+Hardening in `docker-compose.yml`:
+- non-root, read-only filesystem, `cap_drop: ALL`, `no-new-privileges`;
+- memory and pids limits;
+- port only on `127.0.0.1`;
+- its own network, no volumes.
+
+Optional egress firewall: allow only `www.on4kst.org:23001` and DNS from the container.
+
+Relay behaviour:
+- WebSocket ping every 30 s; no pong → the ON4KST connection is closed, so no ghost
+  stations stay in the chat;
+- at most 10 new connections per IP per minute;
+- `docker stop` closes every relay cleanly.

@@ -1,0 +1,9 @@
+# Caddy on the host (not in Docker): TLS for wss://kst.kqso.ok1cdj.com, WebSocket upgrade
+# passes through reverse_proxy as is. Caddy adds X-Forwarded-For; the relay takes its last
+# entry (TRUST_PROXY=1).
+kst.kqso.ok1cdj.com {
+	reverse_proxy 127.0.0.1:8787
+	log {
+		output discard # the relay logs open / close itself; no URLs or headers here
+	}
+}

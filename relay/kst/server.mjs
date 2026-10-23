@@ -1,7 +1,7 @@
 // WebSocket → TCP relay for the ON4KST chat, so kQSO in a browser can reach it (the
 // apps connect directly). One WebSocket = one TCP connection to the fixed target; bytes
 // pass both ways unchanged as binary frames. The relay knows nothing of the protocol:
-// the client logs in, answers CK| and asks /SHUSER itself.
+// the client logs in and answers CK| itself.
 //
 // Content is never logged — the LOGINC line carries the user's password. Only
 // connect / close, the client IP and byte counts.
@@ -13,7 +13,9 @@
 //   PER_IP          connections per client IP (default 6)
 //   MAX_CONN        connections in total (default 200)
 //   IDLE_MS         close when ON4KST sends nothing this long (default 300000 = 5 min)
-//   TRUST_PROXY=1   take the client IP from X-Forwarded-For (behind Caddy)
+//   TRUST_PROXY=1   take the client IP from X-Forwarded-For (behind Caddy on the same host)
+//   PER_MIN         new connections per client IP per minute (default 10)
+//   PING_MS         WebSocket ping interval; no pong by the next one = dead (default 30000)
 //   DEV=1           also allow http://localhost:* and serve test.html at /
 
 import { createServer } from 'node:http'
@@ -32,8 +34,12 @@ const PER_IP = Number(process.env.PER_IP ?? 6)
 const MAX_CONN = Number(process.env.MAX_CONN ?? 200)
 const IDLE_MS = Number(process.env.IDLE_MS ?? 300_000)
 const TRUST_PROXY = process.env.TRUST_PROXY === '1'
+const PER_MIN = Number(process.env.PER_MIN ?? 10)
+const PING_MS = Number(process.env.PING_MS ?? 30_000)
 
 const perIp = new Map() // ip → open connections
+const recent = new Map() // ip → times of new connections in the last minute
+const live = new Set() // { ws, close } of open relays (ping, shutdown)
 let open = 0
 let seq = 0
 
@@ -47,8 +53,10 @@ function originAllowed(origin) {
 
 function clientIp(req) {
   if (TRUST_PROXY) {
+    // The last entry is the one Caddy added; earlier ones come from the client and
+    // could be forged to dodge the per-IP limits.
     const fwd = req.headers['x-forwarded-for']
-    if (typeof fwd === 'string' && fwd) return fwd.split(',')[0].trim()
+    if (typeof fwd === 'string' && fwd) return fwd.split(',').at(-1).trim()
   }
   return req.socket.remoteAddress ?? '?'
 }
@@ -83,6 +91,12 @@ http.on('upgrade', (req, socket, head) => {
   if (!originAllowed(req.headers.origin)) return reject('403 Forbidden', `origin ${req.headers.origin ?? '-'}`)
   if (open >= MAX_CONN) return reject('503 Service Unavailable', 'full')
   if ((perIp.get(ip) ?? 0) >= PER_IP) return reject('429 Too Many Requests', 'per-ip')
+  // A page reconnecting in a loop would hammer ON4KST through us.
+  const now = Date.now()
+  const times = (recent.get(ip) ?? []).filter((t) => now - t < 60_000)
+  if (times.length >= PER_MIN) return reject('429 Too Many Requests', 'per-minute')
+  times.push(now)
+  recent.set(ip, times)
   wss.handleUpgrade(req, socket, head, (ws) => relay(ws, ip))
 })
 
@@ -93,6 +107,18 @@ function relay(ws, ip) {
   let up = 0 // client → ON4KST bytes
   let down = 0
   let closed = false
+  let alive = true // a pong came since the last ping
+  const entry = {
+    ws,
+    ping: () => {
+      if (!alive) return close('no pong')
+      alive = false
+      ws.ping()
+    },
+    close: (why) => close(why),
+  }
+  live.add(entry)
+  ws.on('pong', () => (alive = true))
   log('open', id, ip, `(${open} open)`)
 
   const tcp = connect({ host: TARGET_HOST, port: TARGET_PORT })
@@ -102,12 +128,14 @@ function relay(ws, ip) {
   const close = (why) => {
     if (closed) return
     closed = true
+    live.delete(entry)
     open--
     const n = (perIp.get(ip) ?? 1) - 1
     if (n > 0) perIp.set(ip, n)
     else perIp.delete(ip)
     tcp.destroy()
-    if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) ws.close(1000, why.slice(0, 100))
+    if (why === 'no pong') ws.terminate()
+    else if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) ws.close(why === 'shutdown' ? 1001 : 1000, why.slice(0, 100))
     log('close', id, ip, why, `up=${up} down=${down}`, `(${open} open)`)
   }
 
@@ -126,6 +154,24 @@ function relay(ws, ip) {
   })
   ws.on('close', () => close('ws closed'))
   ws.on('error', () => close('ws error'))
+}
+
+// A browser that lost its network never closes the WebSocket, and ON4KST's CK| keeps the
+// TCP side busy, so without pings the station would stay logged in on ON4KST.
+setInterval(() => {
+  for (const e of live) e.ping()
+  const now = Date.now()
+  for (const [ip, times] of recent) if (times.every((t) => now - t >= 60_000)) recent.delete(ip)
+}, PING_MS).unref()
+
+// docker stop: close every relay, so the stations leave the chat now, not after a timeout.
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    log(sig, `closing ${live.size}`)
+    for (const e of [...live]) e.close('shutdown')
+    http.close()
+    setTimeout(() => process.exit(0), 500).unref()
+  })
 }
 
 http.listen(PORT, HOST, () => {
