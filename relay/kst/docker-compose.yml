@@ -9,7 +9,7 @@ services:
       ORIGINS: https://kqso.ok1cdj.com
       TRUST_PROXY: '1' # client IP from Caddy's X-Forwarded-For
     ports:
-      - '127.0.0.1:8787:8787' # only Caddy on this host reaches it
+      - '127.0.0.1:3010:8787' # only Caddy on this host reaches it (next to the VPS's 3000–3009)
     read_only: true
     cap_drop: [ALL]
     security_opt: ['no-new-privileges:true']

@@ -35,7 +35,7 @@ The test page (`test.html`, served only with `DEV=1`) shows, per login:
    ```sh
    docker compose up -d --build
    docker compose ps          # healthy
-   curl -s 127.0.0.1:8787/health
+   curl -s 127.0.0.1:3010/health
    ```
 3. Add the `Caddyfile.example` block to the Caddyfile, then `sudo systemctl reload caddy`.
 4. Check from outside: `curl -s https://kst.kqso.ok1cdj.com/health` → `ok 0`.
