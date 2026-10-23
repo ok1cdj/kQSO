@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KST relay test</title>
+<!-- PoC for the kQSO ON4KST relay (served by server.mjs with DEV=1). Up to four logins at
+     once, each in its own room. The station list is built from the frames the server
+     pushes (UA0 at login, then UA5 / UM3 / US4 / UR6) and, as in Tučňák, refreshed with
+     /SHUSER 1 s after login and every 5 min; the raw answer is shown to learn its format
+     on port 23001. Passwords stay in this page's memory only. -->
+<style>
+  :root { --fg: #111; --bg: #fff; --muted: #666; --line: #ccc; --new: #ffe08a; --me: #d8ecff; --err: #b00020; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #eee; --bg: #151515; --muted: #999; --line: #3a3a3a; --new: #5a4a10; --me: #12324d; --err: #ff6b81; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 8px; background: var(--bg); color: var(--fg); font: 13px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  h1 { font-size: 15px; margin: 0 0 6px; }
+  .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 8px; }
+  .panel { border: 1px solid var(--line); border-radius: 4px; padding: 6px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .row { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+  input, select, button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 3px; padding: 3px 5px; }
+  input.call { width: 9ch; text-transform: uppercase; }
+  input.pass { width: 12ch; }
+  input.msg { flex: 1; min-width: 0; }
+  button { cursor: pointer; }
+  .state { color: var(--muted); }
+  .state.on { color: inherit; font-weight: 700; }
+  .state.err { color: var(--err); }
+  .box { border: 1px solid var(--line); border-radius: 3px; overflow: auto; padding: 3px 5px; }
+  .msgs { height: 180px; }
+  .users { height: 220px; }
+  .raw { height: 140px; white-space: pre; font-size: 11px; color: var(--muted); }
+  .snap { height: 120px; white-space: pre; font-size: 11px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { padding: 0 4px; text-align: left; white-space: nowrap; }
+  th { color: var(--muted); font-weight: 400; cursor: pointer; position: sticky; top: 0; background: var(--bg); }
+  td.n { text-align: right; }
+  tr.new td { background: var(--new); }
+  tr.away td { color: var(--muted); }
+  .me { background: var(--me); }
+  .stat { color: var(--muted); }
+  details > summary { cursor: pointer; color: var(--muted); }
+</style>
+</head>
+<body>
+<h1>KST relay test</h1>
+<div class="top">
+  <button id="add">+ panel</button>
+  <label>relé <input id="url" size="34"></label>
+  <span class="stat">Hesla zůstávají jen v paměti stránky. Místnosti: 1 = 50/70 MHz, 2 = 144/432 MHz, 3 = mikrovlny.</span>
+</div>
+<div class="panels" id="panels"></div>
+
+<template id="tpl">
+  <div class="panel">
+    <div class="row">
+      <input class="call" placeholder="značka" autocomplete="off">
+      <input class="pass" type="password" placeholder="heslo" autocomplete="off">
+      <select class="room">
+        <option value="1">1 · 50/70</option>
+        <option value="2" selected>2 · 144/432</option>
+        <option value="3">3 · µW</option>
+      </select>
+      <button class="go">Připojit</button>
+      <button class="del" title="zavřít panel">✕</button>
+    </div>
+    <div class="row"><span class="state">odpojeno</span></div>
+    <div class="row">
+      <button class="shu">/SHUSER</button>
+      <label><input type="checkbox" class="auto" checked> každých 5 min</label>
+      <span class="stat cmp"></span>
+    </div>
+    <div class="box users"><table><thead><tr>
+      <th data-k="call">značka</th><th data-k="loc">lokátor</th><th data-k="km">km</th><th data-k="az">az</th><th data-k="name">jméno</th>
+    </tr></thead><tbody></tbody></table></div>
+    <div class="box msgs"></div>
+    <div class="row">
+      <input class="msg" placeholder="zpráva (@CALL text = /CQ CALL text)">
+      <button class="send">Poslat</button>
+    </div>
+    <details><summary>odpověď na /SHUSER</summary><div class="box snap"></div></details>
+    <details><summary>surová data</summary><div class="box raw"></div></details>
+  </div>
+</template>
+
+<script>
+'use strict'
+
+const SHUSER_EVERY = 5 * 60_000
+const SHUSER_FIRST = 1000
+const SNAP_WINDOW = 8000 // what arrives this long after /SHUSER counts as its answer
+const RAW_MAX = 400
+const MSG_MAX = 300
+
+const urlInput = document.getElementById('url')
+urlInput.value = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/kst`
+
+// --- locator math (Maidenhead → km / azimuth) -----------------------------------
+function gridCenter(g) {
+  const m = /^([A-R])([A-R])(\d)(\d)(?:([A-X])([A-X]))?/i.exec(g || '')
+  if (!m) return undefined
+  const u = (c) => c.toUpperCase().charCodeAt(0) - 65
+  let lon = u(m[1]) * 20 - 180 + Number(m[3]) * 2
+  let lat = u(m[2]) * 10 - 90 + Number(m[4])
+  if (m[5]) { lon += u(m[5]) * (2 / 24) + 1 / 24; lat += u(m[6]) * (1 / 24) + 1 / 48 } else { lon += 1; lat += 0.5 }
+  return { lat, lon }
+}
+function qrb(a, b) {
+  const p = gridCenter(a), q = gridCenter(b)
+  if (!p || !q) return undefined
+  const r = Math.PI / 180
+  const dLat = (q.lat - p.lat) * r, dLon = (q.lon - p.lon) * r
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(p.lat * r) * Math.cos(q.lat * r) * Math.sin(dLon / 2) ** 2
+  const km = Math.round(2 * 6371 * Math.asin(Math.sqrt(h)))
+  const y = Math.sin(dLon) * Math.cos(q.lat * r)
+  const x = Math.cos(p.lat * r) * Math.sin(q.lat * r) - Math.sin(p.lat * r) * Math.cos(q.lat * r) * Math.cos(dLon)
+  const az = Math.round((Math.atan2(y, x) / r + 360) % 360)
+  return { km, az }
+}
+
+// ON4KST takes ASCII only and '|' separates fields.
+const asciiOut = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\x20-\x7e]/g, '?').replace(/\|/g, '/')
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+const unescapeHtml = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+const hhmm = (d) => d.toISOString().slice(11, 16)
+const baseCall = (c) => c.toUpperCase().replace(/-.*$/, '')
+
+// --- one login --------------------------------------------------------------------
+class Session {
+  constructor(root) {
+    this.root = root
+    this.q = (s) => root.querySelector(s)
+    this.ws = undefined
+    this.state = 'off'
+    this.buf = ''
+    this.room = '2'
+    this.myCall = ''
+    this.myLoc = ''
+    this.users = new Map() // CALL → { call, name, loc, away, isNew }
+    this.listDone = false
+    this.snap = undefined // { at, lines, calls:Set }
+    this.timer = undefined
+    this.sort = 'km'
+    this.decoder = new TextDecoder('iso-8859-1')
+    this.q('.go').onclick = () => (this.ws ? this.close() : this.open())
+    this.q('.del').onclick = () => { this.close(); root.remove() }
+    this.q('.shu').onclick = () => this.shuser()
+    this.q('.send').onclick = () => this.sendInput()
+    this.q('.msg').onkeydown = (e) => { if (e.key === 'Enter') this.sendInput() }
+    this.q('.auto').onchange = () => this.schedule()
+    root.querySelectorAll('th').forEach((th) => (th.onclick = () => { this.sort = th.dataset.k; this.renderUsers() }))
+  }
+
+  setState(text, cls = '') {
+    const e = this.q('.state')
+    e.textContent = text
+    e.className = 'state ' + cls
+  }
+
+  open() {
+    const call = this.q('.call').value.trim().toUpperCase()
+    const pass = this.q('.pass').value
+    if (!call || !pass) return this.setState('chybí značka nebo heslo', 'err')
+    this.myCall = call
+    this.room = this.q('.room').value
+    this.users.clear()
+    this.listDone = false
+    this.buf = ''
+    this.renderUsers()
+    this.setState('připojuji…')
+    const ws = new WebSocket(urlInput.value)
+    ws.binaryType = 'arraybuffer'
+    this.ws = ws
+    this.q('.go').textContent = 'Odpojit'
+    ws.onmessage = (e) => this.onData(this.decoder.decode(new Uint8Array(e.data)), pass)
+    ws.onclose = (e) => {
+      this.ws = undefined
+      clearTimeout(this.timer)
+      this.q('.go').textContent = 'Připojit'
+      if (this.state !== 'failed') this.setState(`odpojeno (${e.code}${e.reason ? ' ' + e.reason : ''})`)
+      this.state = 'off'
+    }
+    ws.onerror = () => this.setState('chyba spojení s relé', 'err')
+    this.state = 'login'
+  }
+
+  close() {
+    clearTimeout(this.timer)
+    if (this.ws) {
+      try { this.write('/QUIT') } catch {}
+      this.ws.close()
+    }
+  }
+
+  write(line) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(new TextEncoder().encode(line + '\r'))
+  }
+
+  msg(text) {
+    this.write(`MSG|${this.room}|0|${asciiOut(text)}|0|`)
+  }
+
+  onData(text, pass) {
+    this.raw(text)
+    this.buf += text
+    let i
+    while ((i = this.buf.search(/[\r\n]/)) >= 0) {
+      const line = this.buf.slice(0, i)
+      this.buf = this.buf.slice(i + 1)
+      if (line) this.onLine(line, pass)
+    }
+    // The login prompt comes without a line end.
+    if (this.state === 'login' && /login/i.test(this.buf)) {
+      this.buf = ''
+      this.onLine('login', pass)
+    }
+  }
+
+  onLine(line, pass) {
+    if (this.snap && Date.now() - this.snap.at < SNAP_WINDOW) this.snapLine(line)
+    if (this.state === 'login') {
+      if (/login/i.test(line)) {
+        // LOGINC|call|pass|room|client|past msgs|past dx|user list+updates|last msg ts|last dx ts|
+        this.write(`LOGINC|${this.myCall}|${pass}|${this.room}|kQSO relay test 0.1|25|0|1|0|0|`)
+        this.state = 'logstat'
+      }
+      return
+    }
+    const f = line.split('|')
+    const kind = f[0]
+    if (this.state === 'logstat' && kind === 'LOGSTAT') {
+      if (f[1] !== '100') {
+        this.state = 'failed'
+        this.setState(`přihlášení odmítnuto: ${f[1]} ${f[2] ?? ''}`, 'err')
+        this.ws?.close()
+        return
+      }
+      this.myLoc = (f[8] || '').toUpperCase()
+      this.write(`SDONE|${this.room}|`)
+      this.state = 'on'
+      this.setState(`${this.myCall} ${this.myLoc} · místnost ${this.room}`, 'on')
+      this.timer = setTimeout(() => this.autoShuser(), SHUSER_FIRST)
+      return
+    }
+    switch (kind) {
+      case 'CK': this.ws?.send(new TextEncoder().encode('\r\n')); break
+      case 'CR':
+      case 'CH': this.addMsg(f); break
+      case 'UE': this.listDone = true; this.renderUsers(); break // end of the list / an update
+    }
+    if (kind.length > 2 && kind[0] === 'U') this.setUserFromFrame(kind, f)
+  }
+
+  // UA0 at login, UA5 joined, UM3 changed, US4 state (bit 0 = away), UR6 left — the
+  // digit is part of the first field.
+  setUserFromFrame(kind, f) {
+    switch (kind) {
+      case 'UA0': this.setUser(f[2], f[3], f[4], f[5], false); break
+      case 'UA5': this.setUser(f[2], f[3], f[4], f[5], this.listDone); break
+      case 'UM3': this.setUser(f[2], f[3], f[4], f[5], false); break
+      case 'US4': { const u = this.users.get(f[2]); if (u) { u.away = (Number(f[3]) & 1) === 1; this.renderUsers() } break }
+      case 'UR6': this.users.delete(f[2]); this.renderUsers(); break
+    }
+  }
+
+  setUser(call, name, loc, state, isNew) {
+    if (!call) return
+    const old = this.users.get(call)
+    this.users.set(call, { call, name: unescapeHtml(name || ''), loc: (loc || '').toUpperCase(), away: (Number(state) & 1) === 1, isNew: isNew || old?.isNew || false })
+    if (this.listDone) this.renderUsers()
+  }
+
+  addMsg(f) {
+    // CH|room|unix|CALL|name|dest|text|highlight|
+    const box = this.q('.msgs')
+    const t = new Date(Number(f[2]) * 1000)
+    const dest = f[7] && f[7] !== '0' ? ` → ${f[7]}` : ''
+    const div = document.createElement('div')
+    const forMe = [f[7], f[5]].some((c) => c && baseCall(c) === baseCall(this.myCall))
+    if (forMe) div.className = 'me'
+    div.innerHTML = `${hhmm(t)} <b>${esc(f[3])}</b>${esc(dest)}: ${esc(unescapeHtml(f[6] || ''))}`
+    box.append(div)
+    while (box.childElementCount > MSG_MAX) box.firstElementChild.remove()
+    box.scrollTop = box.scrollHeight
+  }
+
+  sendInput() {
+    const e = this.q('.msg')
+    let text = e.value.trim()
+    if (!text || this.state !== 'on') return
+    const m = /^@(\S+)\s+(.*)$/.exec(text)
+    if (m) text = `/CQ ${m[1]} ${m[2]}`
+    this.msg(text)
+    e.value = ''
+  }
+
+  // --- /SHUSER as in Tučňák: 1 s after login, then every 5 min -------------------
+  schedule() {
+    clearTimeout(this.timer)
+    if (this.state === 'on' && this.q('.auto').checked) this.timer = setTimeout(() => this.autoShuser(), SHUSER_EVERY)
+  }
+
+  autoShuser() {
+    // Tučňák skips it while the operator is typing in the chat.
+    if (document.activeElement === this.q('.msg') && this.q('.msg').value) return this.schedule()
+    this.shuser()
+    this.schedule()
+  }
+
+  shuser() {
+    if (this.state !== 'on') return
+    const prev = this.snap?.calls
+    this.snap = { at: Date.now(), lines: [], calls: new Set(), prev }
+    this.q('.snap').textContent = `--- /SHUSER ${hhmm(new Date())}Z ---\n`
+    this.msg('/SHUSER')
+    setTimeout(() => this.compare(), SNAP_WINDOW + 200)
+  }
+
+  snapLine(line) {
+    const s = this.snap
+    s.lines.push(line)
+    const box = this.q('.snap')
+    box.textContent += line + '\n'
+    // Any "CALL … LOCATOR" pair in the answer, whatever its framing turns out to be.
+    const text = line.includes('|') ? line.split('|').slice(1).join(' ') : line
+    for (const m of text.matchAll(/\b([A-Z0-9]{1,3}[0-9][A-Z0-9]{0,4}[A-Z](?:[/-][A-Z0-9]+)?)\b[^A-Z0-9]{1,40}?\b([A-R]{2}[0-9]{2}[A-X]{2})\b/gi)) {
+      s.calls.add(m[1].toUpperCase())
+    }
+  }
+
+  compare() {
+    const s = this.snap
+    if (!s) return
+    const fromFrames = new Set(this.users.keys())
+    const onlySnap = [...s.calls].filter((c) => !fromFrames.has(c))
+    const onlyFrames = [...fromFrames].filter((c) => !s.calls.has(c))
+    // New since the previous snapshot (as Tučňák marks them red).
+    if (s.prev) for (const c of s.calls) if (!s.prev.has(c)) { const u = this.users.get(c); if (u) u.isNew = true }
+    this.q('.cmp').textContent = `snímek ${s.calls.size} · ze změn ${fromFrames.size} · jen ve snímku ${onlySnap.length} · jen ve změnách ${onlyFrames.length} · ${s.lines.length} řádků`
+    this.q('.snap').textContent += `\njen ve snímku: ${onlySnap.join(' ') || '–'}\njen ve změnách: ${onlyFrames.join(' ') || '–'}\n`
+    this.renderUsers()
+  }
+
+  renderUsers() {
+    const rows = [...this.users.values()].map((u) => ({ ...u, ...(qrb(this.myLoc, u.loc) ?? {}) }))
+    const k = this.sort
+    rows.sort((a, b) => (k === 'km' || k === 'az' ? (a[k] ?? 1e9) - (b[k] ?? 1e9) : String(a[k]).localeCompare(String(b[k]))))
+    this.q('tbody').innerHTML = rows
+      .map((u) => `<tr class="${u.isNew ? 'new' : ''} ${u.away ? 'away' : ''}"><td>${esc(u.call)}</td><td>${esc(u.loc)}</td><td class="n">${u.km ?? ''}</td><td class="n">${u.az ?? ''}</td><td>${esc(u.name)}</td></tr>`)
+      .join('')
+    const st = this.q('.state')
+    if (this.state === 'on') st.textContent = `${this.myCall} ${this.myLoc} · místnost ${this.room} · ${this.users.size} stanic`
+  }
+
+  raw(text) {
+    const box = this.q('.raw')
+    box.textContent += text.replace(/LOGINC\|[^|]*\|[^|]*\|/g, 'LOGINC|…|***|')
+    if (box.textContent.length > RAW_MAX * 120) box.textContent = box.textContent.slice(-RAW_MAX * 80)
+    box.scrollTop = box.scrollHeight
+  }
+}
+
+function addPanel() {
+  const node = document.getElementById('tpl').content.firstElementChild.cloneNode(true)
+  document.getElementById('panels').append(node)
+  new Session(node)
+}
+document.getElementById('add').onclick = () => { if (document.querySelectorAll('.panel').length < 4) addPanel() }
+addPanel()
+addPanel()
+</script>
+</body>
+</html>
