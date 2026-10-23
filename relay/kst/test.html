@@ -33,7 +33,10 @@
   .box { border: 1px solid var(--line); border-radius: 3px; overflow: auto; padding: 3px 5px; }
   .msgs { height: 180px; }
   .users { height: 220px; }
-  .raw { height: 140px; white-space: pre; font-size: 11px; color: var(--muted); }
+  textarea.out { width: 100%; resize: vertical; font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 3px; padding: 3px 5px; white-space: pre; overflow: auto; }
+  textarea.sum { height: 120px; }
+  textarea.msgtxt { height: 120px; }
+  textarea.raw { height: 140px; color: var(--muted); }
   table { border-collapse: collapse; width: 100%; }
   td, th { padding: 0 4px; text-align: left; white-space: nowrap; }
   th { color: var(--muted); font-weight: 400; cursor: pointer; position: sticky; top: 0; background: var(--bg); }
@@ -71,6 +74,7 @@
     <div class="row">
       <span class="stat cmp"></span>
     </div>
+    <textarea class="out sum" readonly spellcheck="false" placeholder="souhrn: počty + seznam stanic (ke kopírování)"></textarea>
     <div class="box users"><table><thead><tr>
       <th data-k="call">značka</th><th data-k="loc">lokátor</th><th data-k="km">km</th><th data-k="az">az</th><th data-k="name">jméno</th>
     </tr></thead><tbody></tbody></table></div>
@@ -79,7 +83,8 @@
       <input class="msg" placeholder="zpráva (@CALL text = /CQ CALL text)">
       <button class="send">Poslat</button>
     </div>
-    <details><summary>surová data</summary><div class="box raw"></div></details>
+    <details><summary>zprávy jako text</summary><textarea class="out msgtxt" readonly spellcheck="false"></textarea></details>
+    <details><summary>surová data</summary><textarea class="out raw" readonly spellcheck="false"></textarea></details>
   </div>
 </template>
 
@@ -121,6 +126,17 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const unescapeHtml = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
 const hhmm = (d) => d.toISOString().slice(11, 16)
 const baseCall = (c) => c.toUpperCase().replace(/-.*$/, '')
+// A read-only output: not rewritten while the user is in it (selecting / copying).
+function setOut(ta, text, scroll = true) {
+  ta.dataset.pending = text
+  if (document.activeElement === ta) return
+  ta.value = text
+  if (scroll) ta.scrollTop = ta.scrollHeight
+}
+document.addEventListener('focusout', (e) => {
+  const ta = e.target
+  if (ta instanceof HTMLTextAreaElement && ta.dataset.pending !== undefined) setOut(ta, ta.dataset.pending)
+})
 
 // --- one login --------------------------------------------------------------------
 class Session {
@@ -135,6 +151,8 @@ class Session {
     this.myLoc = ''
     this.users = new Map() // CALL → { call, name, loc, away, isNew }
     this.listDone = false
+    this.rawText = ''
+    this.msgLines = []
     this.ue = '' // last UE frame's fields (end of the list / of an update)
     this.joined = 0
     this.left = 0
@@ -162,6 +180,8 @@ class Session {
     this.users.clear()
     this.listDone = false
     this.ue = ''
+    this.rawText = ''
+    this.msgLines = []
     this.joined = 0
     this.left = 0
     this.buf = ''
@@ -277,6 +297,9 @@ class Session {
     box.append(div)
     while (box.childElementCount > MSG_MAX) box.firstElementChild.remove()
     box.scrollTop = box.scrollHeight
+    this.msgLines.push(`${hhmm(t)} ${forMe ? '» ' : ''}${f[3]}${dest}: ${unescapeHtml(f[6] || '')}`)
+    if (this.msgLines.length > MSG_MAX) this.msgLines.shift()
+    setOut(this.q('.msgtxt'), this.msgLines.join('\n'))
   }
 
   sendInput() {
@@ -298,14 +321,17 @@ class Session {
       .join('')
     const st = this.q('.state')
     if (this.state === 'on') st.textContent = `${this.myCall} ${this.myLoc} · místnost ${this.room} · ${this.users.size} stanic`
-    this.q('.cmp').textContent = `seznam ${this.users.size} · UE ${this.ue || '–'} · příchody +${this.joined} · odchody −${this.left}`
+    const line = `seznam ${this.users.size} · UE ${this.ue || '–'} · příchody +${this.joined} · odchody −${this.left}`
+    this.q('.cmp').textContent = line
+    const head = `${hhmm(new Date())}Z ${this.myCall} ${this.myLoc} místnost ${this.room}\n${line}\n`
+    const list = rows.map((u) => `${u.call.padEnd(11)} ${u.loc.padEnd(6)} ${String(u.km ?? '').padStart(5)} ${String(u.az ?? '').padStart(3)}  ${u.isNew ? '+ ' : ''}${u.away ? '(away) ' : ''}${u.name}`)
+    setOut(this.q('.sum'), head + list.join('\n'), false)
   }
 
   raw(text) {
-    const box = this.q('.raw')
-    box.textContent += text.replace(/LOGINC\|[^|]*\|[^|]*\|/g, 'LOGINC|…|***|')
-    if (box.textContent.length > RAW_MAX * 120) box.textContent = box.textContent.slice(-RAW_MAX * 80)
-    box.scrollTop = box.scrollHeight
+    this.rawText += text.replace(/\r\n?/g, '\n')
+    if (this.rawText.length > RAW_MAX * 120) this.rawText = this.rawText.slice(-RAW_MAX * 80)
+    setOut(this.q('.raw'), this.rawText)
   }
 }
 
