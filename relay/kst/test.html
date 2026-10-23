@@ -307,11 +307,15 @@ class Session {
   sendInput() {
     const e = this.q('.msg')
     let text = e.value.trim()
-    if (!text || this.state !== 'on') return
+    if (!text) return
+    if (this.state !== 'on') return this.setState('nepřipojeno — nejdřív Připojit', 'err')
     const m = /^@(\S+)\s+(.*)$/.exec(text)
     if (m) text = `/CQ ${m[1]} ${m[2]}`
     this.msg(text)
     e.value = ''
+    // Echo what went out (the server repeats public messages, not commands).
+    this.msgLines.push(`${hhmm(new Date())} ← ${asciiOut(text)}`)
+    setOut(this.q('.msgtxt'), this.msgLines.join('\n'))
   }
 
   renderUsers() {
