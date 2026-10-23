@@ -8,6 +8,7 @@
 //
 // Environment:
 //   PORT            listen port (default 8787)
+//   HOST            listen address (default all; 127.0.0.1 behind Caddy on the same host)
 //   ORIGINS         allowed Origin headers, comma separated (default https://kqso.ok1cdj.com)
 //   PER_IP          connections per client IP (default 6)
 //   MAX_CONN        connections in total (default 200)
@@ -24,6 +25,7 @@ const TARGET_HOST = 'www.on4kst.org'
 const TARGET_PORT = 23001
 
 const PORT = Number(process.env.PORT ?? 8787)
+const HOST = process.env.HOST || undefined
 const DEV = process.env.DEV === '1'
 const ORIGINS = (process.env.ORIGINS ?? 'https://kqso.ok1cdj.com').split(',').map((s) => s.trim()).filter(Boolean)
 const PER_IP = Number(process.env.PER_IP ?? 6)
@@ -126,6 +128,6 @@ function relay(ws, ip) {
   ws.on('error', () => close('ws error'))
 }
 
-http.listen(PORT, () => {
-  log(`kst relay on :${PORT} → ${TARGET_HOST}:${TARGET_PORT}`, DEV ? '(DEV: test page at /)' : '', 'origins', ORIGINS.join(' '))
+http.listen(PORT, HOST, () => {
+  log(`kst relay on ${HOST ?? ''}:${PORT} → ${TARGET_HOST}:${TARGET_PORT}`, DEV ? '(DEV: test page at /)' : '', 'origins', ORIGINS.join(' '))
 })
