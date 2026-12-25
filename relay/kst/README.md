@@ -51,5 +51,7 @@ Optional egress firewall: allow only `www.on4kst.org:23001` and DNS from the con
 Relay behaviour:
 - WebSocket ping every 30 s; no pong → the ON4KST connection is closed, so no ghost
   stations stay in the chat;
-- at most 10 new connections per IP per minute;
+- at most 10 new connections per IP per minute (IPv6: per /64, as for the other IP limits);
+- at most 64 KB queued per direction: a client flooding ON4KST is cut off, a slow browser
+  pauses the ON4KST side;
 - `docker stop` closes every relay cleanly.
