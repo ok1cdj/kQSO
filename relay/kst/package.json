@@ -1,0 +1,18 @@
+{
+  "name": "kqso-kst-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "WebSocket → TCP relay for the ON4KST chat (kQSO web). Fixed target, no logging of content.",
+  "type": "module",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "DEV=1 node server.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

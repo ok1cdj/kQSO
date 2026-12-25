@@ -1,0 +1,6 @@
+# kQSO: ON4KST relé (WebSocket → TCP), relay/kst. TLS pro wss://kst.kqso.ok1cdj.com;
+# WebSocket projde reverse_proxy beze změny. Caddy přidá X-Forwarded-For, relé bere
+# poslední položku (TRUST_PROXY=1). Bez access logu: relé si otevření / zavření loguje samo.
+kst.kqso.ok1cdj.com {
+    reverse_proxy 127.0.0.1:3010
+}
