@@ -782,6 +782,24 @@ body {
 .map-air th {
   font-size: 0.7rem;
 }
+.map-air th:last-child,
+.map-air td:last-child {
+  padding-right: 0;
+}
+@media (max-width: 480px) {
+  .map-air th,
+  .map-air td {
+    padding-right: 0.4rem;
+  }
+}
+/* Still too wide (a large system font): smaller, without the distance from the path. */
+.map-air--narrow {
+  font-size: 0.75rem;
+}
+.map-air--narrow th:last-child,
+.map-air--narrow td:last-child {
+  display: none;
+}
 .map-air-src {
   font-size: 0.65rem;
 }

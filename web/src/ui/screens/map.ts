@@ -377,7 +377,9 @@ export class MapScreen implements Screen {
       parts.push(table)
     }
     parts.push(el('div', 'map-air-src', status === 'ok' && time !== undefined ? `${t('air.by')} · ${hhmm(time)} UTC` : t('air.by')))
+    this.airPanel.classList.remove('map-air--narrow')
     this.airPanel.replaceChildren(...parts)
+    if (this.airPanel.scrollWidth > this.airPanel.clientWidth) this.airPanel.classList.add('map-air--narrow')
   }
 
   // --- drawing ---------------------------------------------------------------
