@@ -1,0 +1,16 @@
+{
+  "name": "kqso-air-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Aircraft positions and terrain profiles for kQSO's aircraft scatter prediction.",
+  "type": "module",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "DEV=1 TILES=tiles node server.mjs",
+    "test": "node --test"
+  }
+}

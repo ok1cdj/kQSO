@@ -14,6 +14,17 @@ export interface WhatsNewEntry {
 /** Newest first. */
 export const WHATS_NEW: readonly WhatsNewEntry[] = [
   {
+    version: '1.20',
+    cs: [
+      'Odrazy od letadel ve VKV závodě (zapíná se v Nastavení): klepni na mapu a uvidíš trasu, letadla, která na ní můžou odrazit signál, kdy tam budou a na jak dlouho.',
+      'U stanic ON4KST od 400 do 900 km je nejlepší letadlo, třeba „AS za 3 na 2 min“. Jdou podle něj řadit a filtrovat a {AP} ho vloží do žádosti o sked.',
+    ],
+    en: [
+      'Aircraft scatter in a VHF contest (switch it on in Settings): tap the map to see the path, the aircraft that can reflect the signal on it, when they will be there and for how long.',
+      'ON4KST stations 400 to 900 km away show the best aircraft, such as "AS in 3 for 2 min". You can sort and filter by it, and {AP} puts it into the sked request.',
+    ],
+  },
+  {
     version: '1.19',
     cs: [
       'ON4KST chat: stanice pod závodním panelem jsou všechny podle filtrů a řazení chatu a seznamem jde posouvat. Stanice jdou řadit i podle lokátoru (LOC).',

@@ -174,19 +174,29 @@ export function chatTarget(input: string): string | undefined {
 export const SKED_DEFAULT = 'pse sked {QRG} {MODE}?'
 
 /** The sked request: {QRG} = the band's sked QRG (G command, any text) or else the frequency
- *  in MHz (144.300; dropped when unknown), {MODE}, {LOC}. */
+ *  in MHz (144.300; dropped when unknown), {MODE}, {LOC}, {AP} = when an aircraft can
+ *  reflect the signal ("AP in 3 min for 2 min"; dropped when there is none). */
 export function expandSked(
   template: string,
-  v: { qrgMHz?: string | undefined; skedQrg?: string | undefined; mode: string; loc: string },
+  v: { qrgMHz?: string | undefined; skedQrg?: string | undefined; mode: string; loc: string; ap?: string | undefined },
 ): string {
   const mhz = v.qrgMHz !== undefined && Number.isFinite(Number(v.qrgMHz)) ? Number(v.qrgMHz).toFixed(3) : ''
   return template
     .replace(/\{QRG\}/gi, v.skedQrg || mhz)
     .replace(/\{MODE\}/gi, v.mode)
     .replace(/\{LOC\}/gi, v.loc)
+    .replace(/\{AP\}/gi, v.ap ?? '')
     .replace(/\s+/g, ' ')
     .replace(/\s+([?!.,])/g, '$1')
     .trim()
+}
+
+/** {AP}, for the other station, so always in English. An aircraft that is too low (50) isn't
+ *  worth asking for a sked. */
+export function apText(a: StationAir | undefined): string {
+  if (!a || a.potential < 75) return ''
+  const start = Math.round(a.start)
+  return `AP ${start < 1 ? 'now' : `in ${start} min`} for ${Math.max(1, Math.round(a.stay))} min`
 }
 
 /** G text ⏎: the band's sked QRG (text = '' shows it, '-' clears it); undefined = not the
@@ -458,9 +468,19 @@ export interface KstStation extends KstUser {
   readonly worked: boolean
   /** Their newest message (unix seconds), undefined = none seen. */
   readonly lastTs: number | undefined
+  /** The best aircraft on the path to them; undefined = none, or not known. */
+  readonly air?: StationAir | undefined
 }
 
-export type KstSort = 'call' | 'loc' | 'km' | 'az'
+/** An aircraft that can reflect the signal to a station (core/airscatter.ts). */
+export interface StationAir {
+  readonly potential: 100 | 75 | 50
+  /** Minutes until it is in the path (0 = now) and how long it stays there. */
+  readonly start: number
+  readonly stay: number
+}
+
+export type KstSort = 'call' | 'loc' | 'km' | 'az' | 'air'
 
 /** How the station lists are shown; shared by the chat screen and the logging screen. */
 export interface KstView {
@@ -472,9 +492,11 @@ export interface KstView {
   /** Farthest shown, km; null = no limit (null, not undefined: it survives the JSON). A
    *  station without a locator stays in. */
   readonly maxKm: number | null
+  /** Only stations with an aircraft (air). */
+  readonly onlyAir: boolean
 }
 
-export const KST_VIEW_DEFAULT: KstView = { sort: 'km', desc: false, hideWorked: true, hideAway: true, maxKm: 900 }
+export const KST_VIEW_DEFAULT: KstView = { sort: 'km', desc: false, hideWorked: true, hideAway: true, maxKm: 900, onlyAir: false }
 
 /** Active = wrote something in the last 30 minutes. */
 export const KST_ACTIVE_S = 30 * 60
@@ -497,11 +519,15 @@ export function isActive(s: KstStation, nowS: number, windowS = KST_ACTIVE_S): b
   return s.lastTs !== undefined && nowS - s.lastTs <= windowS
 }
 
-/** Sorted copy; no locator / unknown km / az last in both directions. */
+/** Sorted copy; no locator / unknown km / az / no aircraft last in both directions. */
 export function sortStations(list: readonly KstStation[], by: KstSort, desc = false): KstStation[] {
   const dir = desc ? -1 : 1
   return [...list].sort((a, b) => {
     if (by === 'call') return dir * a.call.localeCompare(b.call)
+    if (by === 'air') {
+      if (!a.air || !b.air) return (a.air ? 0 : 1) - (b.air ? 0 : 1) || (a.km ?? 1e6) - (b.km ?? 1e6) || a.call.localeCompare(b.call)
+      return dir * (b.air.potential - a.air.potential || a.air.start - b.air.start || b.air.stay - a.air.stay) || a.call.localeCompare(b.call)
+    }
     if (by === 'loc') return (a.loc ? 0 : 1) - (b.loc ? 0 : 1) || dir * a.loc.localeCompare(b.loc) || a.call.localeCompare(b.call)
     const x = a[by]
     const y = b[by]
@@ -518,7 +544,7 @@ function inKm(s: KstStation, view: KstView): boolean {
 /** The view's filters, then its order. */
 export function viewStations(list: readonly KstStation[], view: KstView): KstStation[] {
   return sortStations(
-    list.filter((s) => (!view.hideWorked || !s.worked) && (!view.hideAway || !s.away) && inKm(s, view)),
+    list.filter((s) => (!view.hideWorked || !s.worked) && (!view.hideAway || !s.away) && (!view.onlyAir || s.air !== undefined) && inKm(s, view)),
     view.sort,
     view.desc,
   )

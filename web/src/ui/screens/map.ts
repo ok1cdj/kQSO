@@ -4,11 +4,13 @@
 // web/scripts/mapdata.py). Canvas, Web Mercator (core/mercator.ts). E-ink friendly:
 // a drag only shifts the canvas and the map is redrawn once on release; zoom by buttons.
 // VKV logs can show the rain radar under the map (ui/radar.ts, setting, default off);
-// a tap (not a drag) shows that spot's locator, QRB and azimuth from the own QTH.
+// a tap (not a drag) shows that spot's locator, QRB and azimuth from the own QTH, and with
+// aircraft scatter on (ui/airscatter.ts, setting, default off) the aircraft for that path.
 // A multi-band VKV log shows one band at a time (All | 2m | 70cm …, shared with the list).
 
 import {
   PROFILES,
+  bandGhz,
   bearingDeg,
   fitView,
   gridCenter,
@@ -27,6 +29,8 @@ import { el, button, switchOn } from '../dom'
 import { t } from '../i18n'
 import worldText from '../../db/world.json?raw'
 import { RADAR_SETTING, RadarLayer } from '../radar'
+import { AIR_ANTENNA_SETTING, AIR_SETTING, AirScatterLayer, antennaHeight, minutesFor, minutesTo } from '../airscatter'
+import type { AirClient } from '../airscatter'
 import { ALL_BANDS, bandFilter, shownBand } from '../band-filter'
 
 /** Setting: calls next to the dots on the map ('0' = off; default on). */
@@ -34,6 +38,13 @@ export const MAP_LABELS_SETTING = 'mapLabels'
 
 export interface MapNav {
   back(): void
+}
+
+/** Opened for a station (the chat's aircraft hint): its path on this band. */
+export interface MapAim {
+  readonly call: string
+  readonly loc: string
+  readonly band: string
 }
 
 interface Line {
@@ -97,6 +108,7 @@ const SQUARE_LINES_PX = 16 // square lines (2°×1°) from this width; the QSO l
 const SQUARE_DIGITS_PX = 30 // digits in every square from this width
 const SQUARE_FULL_PX = 60 // full square labels (JO70) from this width
 const MAX_LABELS = 80
+const AIR_ROWS = 5 // aircraft in the list under the map
 const TAP_PX = 6 // a pointer that moved less than this is a tap, not a drag
 
 // 24×24 stroke paths for the bar buttons: font glyphs (⤢ especially) come from
@@ -133,13 +145,22 @@ export class MapScreen implements Screen {
   private drag: { id: number; x: number; y: number; dx: number; dy: number } | undefined
   private radar: RadarLayer | undefined
   private readonly radarNote = el('div', 'map-note')
+  private air: AirScatterLayer | undefined
+  private antenna = 0
+  private band = '' // for the aircraft: the shown one, or the last QSO's
+  private readonly airPanel = el('div', 'map-air')
+  private readonly foot = el('div', 'map-foot')
   private readonly pickBar = el('div', 'map-pick')
   private pick: string | undefined // tapped 6-char locator
+  private gone = false // left while load() was still reading
 
   constructor(
     private readonly platform: KQSOPlatform,
     private readonly logId: string,
     private readonly nav: MapNav,
+    /** undefined = this build has no aircraft service. */
+    private readonly airClient?: AirClient,
+    private aim?: MapAim,
   ) {}
 
   mount(host: HTMLElement): void {
@@ -148,12 +169,15 @@ export class MapScreen implements Screen {
   }
 
   unmount(): void {
+    this.gone = true
     this.resize?.disconnect()
     this.radar?.stop()
+    this.air?.stop()
   }
 
   private async load(): Promise<void> {
     const { meta, qsos: all } = readLogFile(await this.platform.readLog(this.logId))
+    if (this.gone) return
     const qsos = all.filter((q) => !q.error) // struck-out QSOs (VKV contest ERROR) aren't worked
     this.meta = meta
     this.labels = switchOn(await this.platform.getSetting(MAP_LABELS_SETTING))
@@ -163,6 +187,9 @@ export class MapScreen implements Screen {
     const show = (band: string): void => {
       const shown = band === ALL_BANDS ? qsos : qsos.filter((q) => q.signal.band === band)
       this.points = qsoPoints(shown)
+      this.band = band === ALL_BANDS ? (qsos.at(-1)?.signal.band ?? meta.defaultSignal.band) : band
+      if (this.aim) this.band = this.aim.band
+      this.aimAircraft()
       title.textContent = `${meta.name} · ${band === ALL_BANDS ? '' : `${band} · `}${shown.length} QSO`
       const noGrid = shown.length - shown.filter((q) => q.grid && gridCenter(q.grid)).length
       note.textContent = t('map.noGrid', { n: noGrid })
@@ -173,6 +200,7 @@ export class MapScreen implements Screen {
     const filter = fixed
       ? undefined
       : bandFilter(this.logId, qsos, (band) => {
+          this.aim = undefined // the operator's choice from now on
           show(band)
           this.fit()
         })
@@ -187,15 +215,31 @@ export class MapScreen implements Screen {
     )
     this.pickBar.hidden = true
     this.radarNote.hidden = true
-    this.wrap.replaceChildren(this.canvas, this.pickBar, this.radarNote)
+    this.airPanel.hidden = true
+    this.foot.replaceChildren(this.airPanel, this.radarNote)
+    this.wrap.replaceChildren(this.canvas, this.pickBar, this.foot)
     this.root.replaceChildren(bar, ...(filter ? [filter] : []), note, this.wrap)
 
     // Rain radar: VKV logs only (rain scatter), and only when switched on.
-    if (PROFILES[meta.profile].contest && switchOn(await this.platform.getSetting(RADAR_SETTING), false)) {
+    const radar = PROFILES[meta.profile].contest && switchOn(await this.platform.getSetting(RADAR_SETTING), false)
+    // Aircraft scatter: the same, and only in a build that has the service.
+    const air = PROFILES[meta.profile].contest && this.airClient && switchOn(await this.platform.getSetting(AIR_SETTING), false) ? this.airClient : undefined
+    if (air) this.antenna = antennaHeight(await this.platform.getSetting(AIR_ANTENNA_SETTING))
+    // Nothing would stop the layers any more.
+    if (this.gone) return
+    if (radar) {
       this.radar = new RadarLayer(() => this.draw())
       this.radarNote.hidden = false
       this.radar.start()
     }
+    if (air) {
+      // E-ink: fewer redraws.
+      const eink = getComputedStyle(this.root).getPropertyValue('--radar-palette').trim() === 'eink'
+      this.air = new AirScatterLayer(air, () => (eink ? 30_000 : 10_000), () => this.draw())
+      this.air.start()
+      this.aimAircraft()
+    }
+    if (this.aim) this.showPick(this.aim.loc, this.aim.call)
 
     this.canvas.addEventListener('pointerdown', (e) => this.dragStart(e))
     this.canvas.addEventListener('pointermove', (e) => this.dragMove(e))
@@ -209,6 +253,9 @@ export class MapScreen implements Screen {
   /** Own QTH + every QSO — what the initial view must show. */
   private fitPoints(): LatLon[] {
     const own = this.meta ? gridCenter(this.meta.myGrid) : undefined
+    // A station from the chat: only the path to it.
+    const aim = this.aim && gridCenter(this.aim.loc)
+    if (own && aim) return [own, aim]
     return own ? [own, ...this.points] : this.points
   }
 
@@ -264,21 +311,73 @@ export class MapScreen implements Screen {
     const r = this.canvas.getBoundingClientRect()
     const { w, h } = this.size()
     const p = unproject(e.clientX - r.left, e.clientY - r.top, this.view, w, h)
-    this.pick = latLonToGrid(p.lat, p.lon)
+    this.aim = undefined // the whole log fits again; the band stays
+    this.showPick(latLonToGrid(p.lat, p.lon))
+  }
+
+  private showPick(loc: string, call = ''): void {
+    if (!this.meta) return
+    this.pick = loc
     const km = gridPoints(this.meta.myGrid, this.pick)
     const az = bearingDeg(this.meta.myGrid, this.pick)
     const text = km !== undefined && az !== undefined ? `${this.pick} · ${km} km · ${az}°` : this.pick
     const close = button('×', () => this.clearPick(), 'btn btn--small')
     close.setAttribute('aria-label', t('map.pickClose'))
-    this.pickBar.replaceChildren(el('b', undefined, text), close)
+    this.pickBar.replaceChildren(el('b', undefined, call ? `${call} · ${text}` : text), close)
     this.pickBar.hidden = false
+    this.aimAircraft()
     this.draw()
   }
 
   private clearPick(): void {
+    this.aim = undefined
     this.pick = undefined
     this.pickBar.hidden = true
+    this.aimAircraft()
     this.draw()
+  }
+
+  // --- aircraft scatter --------------------------------------------------------
+
+  /** Predict for the path to the tapped locator on the shown band. */
+  private aimAircraft(): void {
+    const ghz = bandGhz(this.band)
+    this.air?.setTarget(this.pick && this.meta && ghz !== undefined ? { from: this.meta.myGrid.toUpperCase(), to: this.pick, ghz, antenna: this.antenna } : undefined)
+  }
+
+  /** The best aircraft under the map, or why there are none. */
+  private paintAircraft(air: AirScatterLayer): void {
+    this.airPanel.hidden = !air.active
+    if (!air.active) return
+    const { status, time, best } = air
+    const parts: HTMLElement[] = []
+    if (status !== 'ok') parts.push(el('div', undefined, t(`air.${status}`)))
+    else if (best.length === 0) parts.push(el('div', undefined, t('air.none', { band: this.band })))
+    else {
+      const table = el('table')
+      const row = (tag: 'th' | 'td', cells: readonly string[]): HTMLElement => {
+        const tr = el('tr')
+        tr.append(...cells.map((c) => el(tag, undefined, c)))
+        return tr
+      }
+      table.append(row('th', [this.band, t('air.call'), t('air.when'), t('air.stay'), t('air.height'), t('air.offPath')]))
+      for (const s of best.slice(0, AIR_ROWS)) {
+        const min = minutesTo(s.window)
+        table.append(
+          row('td', [
+            `${s.potential} %`,
+            s.aircraft.call || s.aircraft.hex.toUpperCase(),
+            min === undefined ? t('air.now') : `${min} min`,
+            s.window ? `${minutesFor(s.window)} min` : '',
+            `${(s.aircraft.heightM / 1000).toFixed(1)} km`,
+            `${Math.round(s.lateralKm)} km`,
+          ]),
+        )
+      }
+      parts.push(table)
+    }
+    parts.push(el('div', 'map-air-src', status === 'ok' && time !== undefined ? `${t('air.by')} · ${hhmm(time)} UTC` : t('air.by')))
+    this.airPanel.replaceChildren(...parts)
   }
 
   // --- drawing ---------------------------------------------------------------
@@ -443,6 +542,11 @@ export class MapScreen implements Screen {
       ctx.moveTo(p.x, p.y - 11)
       ctx.lineTo(p.x, p.y + 11)
       ctx.stroke()
+    }
+
+    if (this.air) {
+      this.air.draw(ctx, px, { fg, bg, ghost, font, color: css.getPropertyValue('--radar-palette').trim() !== 'eink' })
+      this.paintAircraft(this.air)
     }
 
     // Tapped locator: a square outline around its centre, distinct from the QTH ring.

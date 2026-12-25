@@ -12,6 +12,7 @@ import {
   chatText,
   chatTarget,
   expandSked,
+  apText,
   matchSkedQrg,
   locatorToSet,
   waitSeconds,
@@ -27,7 +28,7 @@ import {
   chatLocator,
   chatCallsAt,
 } from '../src/core/kst'
-import type { KstEvent } from '../src/core/kst'
+import type { KstEvent, KstStation } from '../src/core/kst'
 
 describe('roomForBand', () => {
   it('maps bands to rooms', () => {
@@ -88,6 +89,14 @@ describe('text helpers', () => {
     expect(expandSked('pse sked {QRG} {MODE}?', { qrgMHz: '144.05', skedQrg: '144.290 ±5', mode: 'CW', loc: '' })).toBe('pse sked 144.290 ±5 CW?')
     expect(expandSked('pse sked {QRG} {MODE}?', { skedQrg: '432.210', mode: 'SSB', loc: '' })).toBe('pse sked 432.210 SSB?')
     expect(expandSked('pse sked {QRG} {MODE}?', { qrgMHz: '144.05', skedQrg: '', mode: 'CW', loc: '' })).toBe('pse sked 144.050 CW?')
+  })
+  it('{AP}: the aircraft, nothing when there is none or it is too low', () => {
+    const text = (air: Parameters<typeof apText>[0]) => expandSked('pse sked {QRG} {AP}?', { qrgMHz: '144.3', mode: 'CW', loc: '', ap: apText(air) })
+    expect(text({ potential: 75, start: 3.2, stay: 1.6 })).toBe('pse sked 144.300 AP in 3 min for 2 min?')
+    expect(text({ potential: 100, start: 0, stay: 0.2 })).toBe('pse sked 144.300 AP now for 1 min?')
+    expect(text({ potential: 50, start: 0, stay: 4 })).toBe('pse sked 144.300?')
+    expect(text(undefined)).toBe('pse sked 144.300?')
+    expect(expandSked('{AP}', { mode: 'CW', loc: '' })).toBe('')
   })
   it('locatorToSet: the log\'s locator when ON4KST has another', () => {
     expect(locatorToSet('JN79US', 'jn89ab')).toBe('JN89AB')
@@ -360,13 +369,13 @@ describe('station list', () => {
     expect(sortStations(list, 'loc', true).map((s) => s.loc)).toEqual(['JO82EH', 'JO62AA', 'JO60LJ', ''])
   })
   it('the view filters worked and away, then sorts', () => {
-    const v = { sort: 'call', desc: false, hideWorked: true, hideAway: true, maxKm: null } as const
+    const v = { sort: 'call', desc: false, hideWorked: true, hideAway: true, maxKm: null, onlyAir: false } as const
     expect(viewStations(list, v).map((s) => s.call)).toEqual(['OK1KPA', 'XX1XX'])
     expect(viewStations(list, { ...v, hideAway: false }).map((s) => s.call)).toEqual(['OK1KPA', 'SP3TYF', 'XX1XX'])
     expect(viewStations(list, { ...v, hideWorked: false, hideAway: false, desc: true }).map((s) => s.call)).toEqual(['XX1XX', 'SP3TYF', 'OK1KPA', 'DL1ABC-432'])
   })
   it('the farthest km; a station without a locator stays in', () => {
-    const v = { sort: 'km', desc: false, hideWorked: false, hideAway: false, maxKm: null } as const
+    const v = { sort: 'km', desc: false, hideWorked: false, hideAway: false, maxKm: null, onlyAir: false } as const
     const kms = viewStations(list, v).map((s) => s.km)
     const [near, mid] = [kms[0]!, kms[1]!]
     const shown = (maxKm: number | null) => viewStations(list, { ...v, maxKm }).map((s) => s.km)
@@ -374,6 +383,25 @@ describe('station list', () => {
     expect(shown(mid)).toEqual([near, mid, undefined])
     expect(shown(null)).toEqual(kms)
     expect(KST_VIEW_DEFAULT.maxKm).toBe(900)
+  })
+})
+
+describe('stations by aircraft', () => {
+  const st = (call: string, km: number, air?: KstStation['air']): KstStation => ({ call, name: '', loc: 'JO60LJ', away: false, isNew: false, km, az: 0, worked: false, lastTs: undefined, air }) as KstStation
+  const list = [
+    st('NONE', 200),
+    st('LOW', 210, { potential: 50, start: 0, stay: 9 }),
+    st('LATER', 220, { potential: 75, start: 6, stay: 2 }),
+    st('SOON', 230, { potential: 75, start: 2, stay: 2 }),
+    st('NOW', 240, { potential: 100, start: 0, stay: 1 }),
+  ]
+  it('best first, none last in both directions', () => {
+    expect(sortStations(list, 'air').map((s) => s.call)).toEqual(['NOW', 'SOON', 'LATER', 'LOW', 'NONE'])
+    expect(sortStations(list, 'air', true).map((s) => s.call)).toEqual(['LOW', 'LATER', 'SOON', 'NOW', 'NONE'])
+  })
+  it('the filter', () => {
+    expect(viewStations(list, { ...KST_VIEW_DEFAULT, onlyAir: true }).map((s) => s.call)).toEqual(['LOW', 'LATER', 'SOON', 'NOW'])
+    expect(viewStations(list, KST_VIEW_DEFAULT)).toHaveLength(5)
   })
 })
 

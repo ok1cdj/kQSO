@@ -17,6 +17,7 @@ import { lang, t } from '../i18n'
 import { BUNDLED_DB_SETTING, BUNDLED_IDS, bundledInfo } from '../bundled-db'
 import { MAP_LABELS_SETTING } from './map'
 import { RADAR_SETTING } from '../radar'
+import { AIR_ANTENNA_SETTING, AIR_MIN_KM_SETTING, AIR_SETTING, airMinKm, airUrl, antennaHeight } from '../airscatter'
 import { STATS_SETTING, setStatsEnabled } from '../stats'
 import { KEYER_SETTINGS } from '../keyer'
 import { KST_SETTINGS, kstConsentPanel, kstStatus } from '../kst'
@@ -578,8 +579,8 @@ export class SettingsScreen implements Screen {
     return wrap
   }
 
-  /** Map: the calls next to the QSO dots (default on) and the rain radar on the VKV map
-   *  (default OFF, off = no network). */
+  /** Map: the calls next to the QSO dots (default on), the rain radar and the aircraft
+   *  scatter on the VKV map (default OFF, off = no network). */
   private async mapSetting(): Promise<HTMLElement> {
     const wrap = el('div', 'setting')
     wrap.append(
@@ -589,6 +590,30 @@ export class SettingsScreen implements Screen {
       await this.yesNo(RADAR_SETTING, undefined, false),
       el('div', 'about', t('settings.radarHint')),
     )
+    if (airUrl() !== '') {
+      // A number: what can't be used goes back to the default.
+      const number = async (label: string, key: string, parse: (saved: string | null) => number, mode: string): Promise<HTMLElement> => {
+        const f = fieldRow(label, String(parse(await this.platform.getSetting(key))))
+        f.input.inputMode = mode
+        f.input.addEventListener('change', () => {
+          f.input.value = String(parse(f.input.value))
+          void this.platform.setSetting(key, f.input.value)
+        })
+        return f.row
+      }
+      const rows = [
+        await number(t('settings.antenna'), AIR_ANTENNA_SETTING, antennaHeight, 'decimal'),
+        await number(t('settings.airMinKm'), AIR_MIN_KM_SETTING, airMinKm, 'numeric'),
+      ]
+      const show = (on: boolean): void => rows.forEach((r) => (r.hidden = !on))
+      show(switchOn(await this.platform.getSetting(AIR_SETTING), false))
+      wrap.append(
+        el('span', 'field-label', t('settings.air')),
+        await this.yesNo(AIR_SETTING, show, false),
+        ...rows,
+        el('div', 'about', t('settings.airHint')),
+      )
+    }
     return wrap
   }
 

@@ -51,7 +51,8 @@ and the map.
 - **Callsign database:** suggestions and locator prefill from a bundled set plus your
   own worked stations; the VHF set (from the ČRK contest logs) knows the bands each
   station is QRV on; **DUPE** warning.
-- **QSO map** and **contest statistics**, offline; optional rain radar for rain scatter.
+- **QSO map** and **contest statistics**, offline; optional rain radar for rain scatter and
+  aircraft for aircraft scatter (also by the ON4KST stations).
 - **Export** ADIF (and EDI per band), **push to your own Wavelog**.
 - **Crash-safe:** every QSO is written at once; an unfinished one comes back after a restart.
 - **CW keyer** (M5-ESP32-keyer) and **Icom radios over CI-V** (beta) — the IC-705 over
@@ -217,6 +218,10 @@ tokens are ignored. See **Settings → How to log** in the app for the full gram
 - **Rain radar (when switched on):** the map fetches tiles from RainViewer
   (`api.rainviewer.com`, `tilecache.rainviewer.com`) — your IP and the map area, no
   log data. "Weather data by RainViewer" is shown on the map. Off = no request.
+- **Aircraft scatter (when switched on):** while the VHF-contest map or a list of ON4KST
+  stations is open, kQSO asks its own service (`relay/air`, address `VITE_AIR_URL` in the
+  build; empty = no such feature) for aircraft and terrain — your IP and the locators, no
+  calls and no log data.
 
 Out of scope: ADIF import (the flow is log → export → forget).
 

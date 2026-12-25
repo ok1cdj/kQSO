@@ -13,10 +13,11 @@ import { HelpScreen } from './screens/help'
 import { ManualScreen } from './screens/manual'
 import { EdiExportScreen } from './screens/ediexport'
 import { MapScreen } from './screens/map'
+import type { MapAim } from './screens/map'
 import { StatsScreen } from './screens/stats'
 import { WhatsNewScreen } from './screens/whatsnew'
 import { ChatScreen } from './screens/chat'
-import type { ChatContext } from './screens/chat'
+import type { ChatContext, ChatDraft } from './screens/chat'
 import { takeUnseenNotes } from './whatsnew'
 import { WHATS_NEW } from '../core/index'
 import type { WhatsNewEntry } from '../core/index'
@@ -24,6 +25,8 @@ import { trackScreen } from './stats'
 import { matchShortcut } from './shortcuts'
 import { KeyerController } from './keyer'
 import { KstController } from './kst'
+import { AirClient, airUrl } from './airscatter'
+import { StationAirController } from './station-air'
 import { RigController } from './rig'
 import { CwDecoderController } from './cw/decoder'
 
@@ -44,6 +47,9 @@ export class App {
   private readonly keyer = new KeyerController(this.platform, this.rig)
   // ON4KST chat: one link too, it stays up while moving between screens.
   private readonly kst = new KstController(this.platform)
+  // Aircraft scatter: one client for the map and the chat's stations (shared profiles).
+  private readonly airClient = airUrl() ? new AirClient(airUrl()) : undefined
+  private readonly air = new StationAirController(this.platform, this.airClient)
   // CW decoder: keeps listening while moving between the open log's screens (QSO edit,
   // list, chat, Settings); the log list stops it.
   private readonly cw = new CwDecoderController(this.platform)
@@ -195,21 +201,31 @@ export class App {
   /** `line`: typed in on open (the chat's "Log": call + locator). */
   showLogging(logId: string, line = ''): void {
     this.show(
-      new LoggingScreen(this.platform, this.keyer, this.rig, this.kst, this.cw, logId, {
+      new LoggingScreen(this.platform, this.keyer, this.rig, this.kst, this.air, this.cw, logId, {
         toLogList: () => this.showLogList(),
         toQsoList: () => this.showQsoList(logId),
         editQso: (index) => this.showQsoEdit(logId, index, () => this.showLogging(logId)),
         toHelp: () => this.showHelp(() => this.showLogging(logId)),
         toChat: (ctx) => this.showChat(logId, ctx),
+        toMap: (aim, chatLine) => this.showMap(logId, () => this.showLogging(logId, chatLine), aim),
       }, line),
       'logging',
       () => this.showLogList(), // an entered partial QSO is in the journal, as with "‹ Logs"
     )
   }
 
-  showChat(logId: string, ctx: ChatContext): void {
+  showChat(logId: string, ctx: ChatContext, draft?: ChatDraft): void {
     const back = (): void => this.showLogging(logId)
-    this.show(new ChatScreen(this.platform, this.kst, logId, ctx, { back, toLog: (line) => this.showLogging(logId, line) }), 'chat', back)
+    this.show(new ChatScreen(this.platform, this.kst, this.air, logId, ctx, {
+      back,
+      toLog: (line) => this.showLogging(logId, line),
+      toMap: (aim, now) => this.showMap(logId, () => this.showChat(logId, ctx, now), aim),
+    }, draft), 'chat', back)
+  }
+
+  /** `aim`: the path to this station right away (the chat's aircraft hint). */
+  showMap(logId: string, back: () => void, aim?: MapAim): void {
+    this.show(new MapScreen(this.platform, logId, { back }, this.airClient, aim), 'map', back)
   }
 
   showEdiExport(logId: string): void {
@@ -232,7 +248,7 @@ export class App {
       new QsoListScreen(this.platform, logId, {
         back,
         editQso: (index) => this.showQsoEdit(logId, index, toList),
-        toMap: () => this.show(new MapScreen(this.platform, logId, { back: toList }), 'map', toList),
+        toMap: () => this.showMap(logId, toList),
         toStats: () => this.show(new StatsScreen(this.platform, logId, { back: toList }), 'stats', toList),
       }),
       'qsolist',

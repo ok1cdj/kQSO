@@ -21,7 +21,7 @@ export type {
 } from './model'
 export { PROFILES, defaultReport } from './model'
 
-export { BANDS, MODES, matchBand, matchMode, bandForFreq, bandSpot } from './dictionaries'
+export { BANDS, MODES, matchBand, matchMode, bandForFreq, bandGhz, bandSpot } from './dictionaries'
 export { SATELLITES, satelliteByLabel, satelliteSignal, fillSatFrequencies } from './satellites'
 export type { Satellite } from './satellites'
 export { matchReference, oncePerLog, parseMyRefsInput, parseReferenceInput } from './reference'
@@ -83,8 +83,8 @@ export {
   parseBandStack,
 } from './civ'
 export type { RigEvent, Timers } from './civ'
-export { KST_ACTIVE_S, KST_HOST, KST_PORT, KST_VIEW_DEFAULT, KstSession, KstState, SKED_DEFAULT, baseCall, chatCallsAt, chatLocator, chatTarget, chatText, expandSked, isActive, kstStations, locatorToSet, matchSkedQrg, roomForBand, sortStations, viewStations } from './kst'
-export type { KstEntry, KstEvent, KstLogin, KstRoom, KstSessionState, KstSort, KstStation, KstUser, KstView } from './kst'
+export { KST_ACTIVE_S, KST_HOST, KST_PORT, KST_VIEW_DEFAULT, KstSession, KstState, SKED_DEFAULT, apText, baseCall, chatCallsAt, chatLocator, chatTarget, chatText, expandSked, isActive, kstStations, locatorToSet, matchSkedQrg, roomForBand, sortStations, viewStations } from './kst'
+export type { KstEntry, KstEvent, KstLogin, KstRoom, KstSessionState, KstSort, KstStation, KstUser, KstView, StationAir } from './kst'
 export { parseMHz, parseXverts, toIf, toRf, ifBand } from './xvert'
 export { RIG_MODELS, IC705, genericModel, modelById, modelForAddr, knowsBands, modelBands, rigHasBand, rigTunes, xvertBands } from './rigmodel'
 export type { RigModel } from './rigmodel'
@@ -118,6 +118,8 @@ export {
   COLOR_PALETTE,
 } from './radar'
 export type { RadarFrame, RadarPalette, TileRef } from './radar'
+export { RADIO_EARTH_KM, SCATTER_LIMITS, aircraftNear, compareScatter, gcDistance, gcMidpoint, moveAircraft, pathPoints, predictScatter, scatterPath } from './airscatter'
+export type { Aircraft, AircraftScatter, GeoPoint, PathInput, PathPoint, Potential, ScatterLimits, ScatterPath, ScatterWindow, TerrainProfile } from './airscatter'
 export { contestStats, isValidRow, scoreLog, scoringFor, contestPoints, ringPoints, KM_SCORING, sixHourWindow, sixHourPart, sixHourStatus, hourlyStats, lastRate, qsoRate, squareStats } from './contest'
 export type { BandScore, ContestStats, Scoring, ScoredQso, SixHourWindow, SixHourPhase, HourStats, SquareStats } from './contest'
 export {

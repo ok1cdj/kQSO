@@ -1,0 +1,18 @@
+kQSO
+====
+
+kQSO is distributed under the GNU General Public License, Version 3. See the
+file LICENSE.
+
+Aircraft scatter prediction (web/src/core/airscatter.ts and its test data
+web/tests/fixtures/airscatter-golden.json) is ported from AirScout-RS:
+
+  Source:    https://github.com/HamRadioOnline/AirScout-RS (commit b424423)
+  License:   GNU General Public License, Version 3 only (GPL-3.0-only)
+
+AirScout-RS is itself a Rust port of AirScout, the aircraft scatter prediction
+software by DL2ALF:
+
+  Original:  https://github.com/dl2alf/AirScout
+  Copyright: Copyright (c) 2020 by DL2ALF (http://www.dl2alf.de)
+  License:   GNU General Public License, Version 3.0

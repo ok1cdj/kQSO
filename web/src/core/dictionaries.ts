@@ -70,6 +70,12 @@ export function bandForFreq(hz: number): string | undefined {
   return BAND_EDGES.find(([, lo, hi]) => hz >= lo && hz <= hi)?.[0]
 }
 
+/** Lower edge of a band in GHz, or undefined (a band we don't know). */
+export function bandGhz(band: string): number | undefined {
+  const e = BAND_EDGES.find(([b]) => b === band)
+  return e && e[1] / 1e9
+}
+
 /** Where typing a band tunes a radio when it has no frequency of its own for that band
  *  yet: the usual CW / SSB / FM spot (Hz), or undefined (above 23 cm, no FM there). */
 const BAND_SPOTS: Readonly<Record<string, Partial<Record<string, number>>>> = {

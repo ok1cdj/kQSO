@@ -55,7 +55,7 @@ import {
   kstStations,
   locatorToSet,
   matchSkedQrg,
-  viewStations,
+  apText,
   SKED_DEFAULT,
 } from '../../core/index'
 import type { CoreState, SuggestionSource, LogMeta, PartialQso, Qso, StickyState, KeyerCommand, MacroSlot, SixHourPhase } from '../../core/index'
@@ -76,6 +76,9 @@ import { ContestBoard } from '../contest-board'
 import type { RigController } from '../rig'
 import { KST_SETTINGS, notSentWhy } from '../kst'
 import type { KstController } from '../kst'
+import { airHint, airStations } from '../station-air'
+import type { StationAirController } from '../station-air'
+import type { MapAim } from './map'
 import type { CwDecoderController } from '../cw/decoder'
 import { cwWords } from '../../core/cw/words'
 import { tuneDirection } from '../../core/cw/tune'
@@ -87,6 +90,8 @@ export interface LoggingNav {
   editQso(index: number): void
   toHelp(): void
   toChat(ctx: ChatContext): void
+  /** The map with the path to a chat station; Back comes with the unsent chat line. */
+  toMap(aim: MapAim, chatLine: string): void
 }
 
 const pad2 = (n: number): string => (n < 10 ? '0' + n : String(n))
@@ -183,11 +188,13 @@ export class LoggingScreen implements Screen {
   }
   private unsubscribeKeyer: (() => void) | undefined
   private unsubscribeKst: (() => void) | undefined
+  private unsubscribeAir: (() => void) | undefined
   private unsubscribeCw: (() => void) | undefined
   private unsubscribeRig: (() => void) | undefined
   private rigShown = '' // what the header last showed from the radio (re-render on change only: e-ink)
   private rigUp = false // the radio was driving this log at the last sync
   private loaded = false // init() has read the log
+  private gone = false // left while init() was still reading
   // 6-hour entry: the header badge (time left), refreshed once a minute — e-ink friendly.
   private sixHEl: HTMLElement | undefined
   private sixHPhase: SixHourPhase | undefined // last seen phase: a banner on part 2 / over
@@ -198,10 +205,11 @@ export class LoggingScreen implements Screen {
     private readonly keyer: KeyerController,
     private readonly rig: RigController,
     private readonly kst: KstController,
+    private readonly air: StationAirController,
     private readonly cw: CwDecoderController,
     private readonly logId: string,
     private readonly nav: LoggingNav,
-    private readonly initialLine = '', // typed in on open (the chat's "Log": call + locator)
+    private readonly initialLine = '', // typed in on open (the chat's "Log": call + locator; an unsent chat line)
   ) {}
 
   mount(root: HTMLElement): void {
@@ -227,17 +235,21 @@ export class LoggingScreen implements Screen {
     this.keyer.macroKeys = (i) => this.memoryKey(i) // stays for the chat, map and QSO list
     this.unsubscribeRig = this.rig.subscribe(() => this.onRigChange())
     this.unsubscribeKst = this.kst.subscribe(() => this.onKstChange())
+    this.unsubscribeAir = this.air.subscribe(() => this.loaded && this.renderStations())
     this.unsubscribeCw = this.cw.subscribe(() => this.renderCw())
     void this.init()
   }
 
   unmount(): void {
+    this.gone = true
     window.removeEventListener('keydown', this.onKeydown)
     window.removeEventListener('resize', this.onResize)
     WIDE.removeEventListener('change', this.onWideChange)
     this.unsubscribeKeyer?.()
     this.unsubscribeRig?.()
     this.unsubscribeKst?.()
+    this.unsubscribeAir?.()
+    this.air.close()
     this.unsubscribeCw?.()
     this.exitTx()
     this.recentResize?.disconnect()
@@ -268,10 +280,14 @@ export class LoggingScreen implements Screen {
       // Linear birds keep the last QSO's mode (SSB / CW); SSB for a new log.
       this.state = { ...this.state, sticky: applySatellite(this.state.sticky, sat, qsos.length > 0 ? this.state.sticky.mode : 'SSB') }
     }
+    if (this.gone) return
+    await this.air.open()
     this.skedTemplate = (await this.platform.getSetting(KST_SETTINGS.sked)) || SKED_DEFAULT
+    // Timers, keep-awake and the aircraft would go on with nothing to stop them.
+    if (this.gone) return
     if (this.initialLine) {
-      this.stampFirstKeystroke()
       this.line = this.initialLine
+      if (!this.isChatLine()) this.stampFirstKeystroke()
     }
     this.loaded = true
     this.applyBoard()
@@ -282,6 +298,7 @@ export class LoggingScreen implements Screen {
     this.syncRig()
     this.platform.keepAwake(true)
     await this.offerRecovery()
+    if (this.gone) return
     this.renderRecent()
     this.renderAll()
     if (!this.platform.nativeVersion) {
@@ -1736,17 +1753,20 @@ export class LoggingScreen implements Screen {
   private renderStations(): void {
     if (this.sideEl.hidden || !this.chatOn() || (!this.kst.wanted && this.kst.link !== 'on')) {
       if (this.stationsKey !== '') this.stationsEl.replaceChildren()
+      this.air.close()
       this.stationsKey = ''
       return
     }
     const band = this.state.sticky.band
-    const rows = viewStations(
+    const rows = airStations(
+      this.air,
       kstStations(this.kst.chat, this.meta.myGrid, (c) => isDupe(this.qsos, c, band)).filter((s) => !this.kst.isMuted(s.call)),
       this.kst.view,
+      { grid: this.meta.myGrid, band, qrv: (c) => unionQrv(this.db.lookup(baseCall(c))?.qrv, this.kst.qrvOf(c)) },
     )
     const head = this.kst.link === 'on' ? t('kst.shown', { n: rows.length }) : this.kst.link === 'off' || this.kst.link === 'failed' ? t('kst.off') : t('kst.connecting')
     const loc = this.kst.link === 'on' ? locatorToSet(this.kst.locator, this.meta.myGrid) : undefined
-    const key = [this.kst.room, head, loc, ...rows.map((s) => `${s.call}|${s.loc}|${s.km}|${s.az}|${s.isNew}|${s.worked}|${s.away}|${this.kst.qrvOf(s.call) ?? ''}`)].join(';')
+    const key = [this.kst.room, head, loc, ...rows.map((s) => `${s.call}|${s.loc}|${s.km}|${s.az}|${s.isNew}|${s.worked}|${s.away}|${this.kst.qrvOf(s.call) ?? ''}|${s.air ? `${s.air.potential},${Math.round(s.air.start)},${Math.round(s.air.stay)}` : ''}`)].join(';')
     if (key === this.stationsKey) return
     this.stationsKey = key
     this.stationsHeadEl.textContent = `KST · ${head}`
@@ -1762,11 +1782,16 @@ export class LoggingScreen implements Screen {
     for (const s of rows) {
       const li = el('li')
       const row = this.suggestButton(`${s.call.padEnd(10)} ${s.loc.padEnd(6)} ${String(s.km ?? '').padStart(4)} ${String(s.az ?? '').padStart(3)}°`, () => this.addressChat(s.call), ['kst-side-row', s.isNew ? 'kst-side-row--new' : '', s.worked ? 'kst-side-row--worked' : '', s.away ? 'kst-side-row--away' : ''].filter(Boolean).join(' '))
-      const sked = this.suggestButton('S', () => this.addressChat(s.call, this.skedText()), 'kst-side-sked')
+      const sked = this.suggestButton('S', () => this.addressChat(s.call, this.skedText(s.loc)), 'kst-side-sked')
       sked.title = t('kst.sked')
       const qrv = this.qrvLabelsEl(baseCall(s.call), band)
       if (qrv) row.append(' ', qrv)
       li.append(row, sked)
+      if (s.air) {
+        const hint = airHint(s.air, 'kst-side-air', () => this.nav.toMap({ call: baseCall(s.call), loc: s.loc, band }, this.isChatLine() ? this.line : ''))
+        hint.addEventListener('pointerdown', (e) => e.preventDefault()) // the line keeps its focus
+        li.append(hint)
+      }
       items.push(li)
     }
     if (rows.length === 0 && this.kst.link === 'on') items.push(el('li', 'about', t('kst.noStations')))
@@ -1776,9 +1801,9 @@ export class LoggingScreen implements Screen {
     if (this.stationsEl.firstChild !== this.stationsHeadEl) this.stationsEl.replaceChildren(this.stationsHeadEl, this.stationsListEl)
   }
 
-  private skedText(): string {
+  private skedText(loc: string): string {
     const s = this.state.sticky
-    return expandSked(this.skedTemplate, { qrgMHz: s.freq, skedQrg: this.kst.skedQrg(s.band), mode: s.mode, loc: this.meta.myGrid })
+    return expandSked(this.skedTemplate, { qrgMHz: s.freq, skedQrg: this.kst.skedQrg(s.band), mode: s.mode, loc: this.meta.myGrid, ap: apText(this.air.get(loc)) })
   }
 
   /** "Sked QRG 2m: 144.300" (or not set). */

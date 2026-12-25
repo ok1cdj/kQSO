@@ -2,6 +2,13 @@
 
 What changed in each kQSO release: the web app (kqso.ok1cdj.com), the Android app and the iOS app share one version. Newest first.
 
+## [Unreleased]
+
+### Added
+- **Aircraft scatter in VHF contests** (Settings, off by default): a tap on the map draws the path and the aircraft that can reflect the signal, from live positions (adsb.lol) and the terrain (Copernicus WorldDEM-90), with the potential (100 / 75 / 50 %), when each is in the path and for how long. The calculation is ported from AirScout-RS (see NOTICE).
+- **Aircraft by the ON4KST stations** 400–900 km away (the nearest distance is a setting), in the chat and under the contest panel: the best one, when and for how long; a tap opens the map with the path. New sort `AS`, filter **With aircraft** and `{AP}` in the sked request (`AP in 3 min for 2 min`).
+- **relay/air**: the service behind it (aircraft cache and terrain profiles).
+
 ## [1.19] – 2026-11-19
 
 ### Added

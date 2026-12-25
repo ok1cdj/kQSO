@@ -737,10 +737,53 @@ body {
   font-size: 0.9rem;
 }
 .map-note {
-  bottom: 0.3rem;
+  position: static;
   padding: 0.1rem 0.4rem;
   font-size: 0.7rem;
+}
+/* What lies over the map's bottom: the aircraft, the radar's source. Drags go through. */
+.map-foot {
+  position: absolute;
+  left: 0.3rem;
+  right: 0.3rem;
+  bottom: 0.3rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.3rem;
   pointer-events: none;
+}
+.map-air {
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 0.2rem 0.4rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  background: var(--bg);
+  color: var(--fg);
+  border: var(--border-w) solid var(--fg);
+}
+.map-air[hidden] {
+  display: none;
+}
+.map-air table {
+  border-collapse: collapse;
+}
+.map-air th,
+.map-air td {
+  padding: 0 0.7rem 0 0;
+  text-align: right;
+  white-space: nowrap;
+}
+.map-air th:nth-child(2),
+.map-air td:nth-child(2) {
+  text-align: left;
+}
+.map-air th {
+  font-size: 0.7rem;
+}
+.map-air-src {
+  font-size: 0.65rem;
 }
 .map-pick[hidden],
 .map-note[hidden] {
@@ -1391,7 +1434,32 @@ button.cwline-word:active {
 }
 .kst-side-list li {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.2rem;
+}
+/* The aircraft hint: beside the station when it fits, else under it. */
+.kst-side-air {
+  flex: none;
+  margin: 0.1rem auto 0.2rem 0;
+  font: inherit;
+  padding: 0.1rem 0.3rem;
+  background: transparent;
+  color: var(--fg);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.air-hint {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* The aircraft has its own row under this one. */
+.chat-stations .chat-st--air td {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.chat-st-acts .air-hint {
+  margin-right: auto; /* on the left of its cell, the buttons on the right */
 }
 .kst-side-row,
 .kst-side-sked {
@@ -1404,7 +1472,8 @@ button.cwline-word:active {
   cursor: pointer;
 }
 .kst-side-row {
-  flex: 1;
+  flex: 1 1 auto;
+  max-width: calc(100% - 2rem); /* the S button stays beside it */
   min-width: 0;
   text-align: left;
   white-space: pre;

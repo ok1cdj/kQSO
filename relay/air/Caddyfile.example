@@ -1,0 +1,19 @@
+# kQSO: data pro předpověď odrazů od letadel, relay/air. V adrese /profile jsou lokátory
+# obou stanic, proto se z této domény nic neloguje: ani přístupy, ani chyby (když služba
+# neběží, Caddy by do chyby zapsal IP adresu a celou adresu). Ověřeno s Caddy 2.11.
+#
+# Globální blok smí být v Caddyfile jen jeden a musí být první. Když už tam je, přidej do
+# něj jen část "log default". Ostatní domény se logují dál jako dosud.
+{
+    log default {
+        exclude http.log.error.air
+    }
+}
+
+air.kqso.ok1cdj.com {
+    log air {
+        output discard
+    }
+    encode gzip
+    reverse_proxy 127.0.0.1:3011
+}

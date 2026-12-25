@@ -1,0 +1,6 @@
+# Local run for development, http://127.0.0.1:3011 for a dev server on this computer:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+services:
+  air-relay:
+    environment:
+      DEV: '1' # also http://localhost:* and LAN origins

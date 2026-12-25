@@ -1,0 +1,24 @@
+# Aircraft scatter data behind Caddy on the host (Caddyfile.example). Own compose project =
+# its own network: relay/kst and the other containers on the VPS can't be reached from here.
+services:
+  air-relay:
+    build: .
+    image: kqso-air-relay
+    restart: unless-stopped
+    environment:
+      ORIGINS: https://kqso.ok1cdj.com,https://appassets.androidplatform.net,kqso://app
+      TRUST_PROXY: '1' # client IP from Caddy's X-Forwarded-For
+      AREAS: '50,15,250'
+      FEED_KEY: ${FEED_KEY:-} # from .env next to this file; empty = 500 polls a day
+    volumes:
+      - ./tiles:/tiles:ro # tools/tiles.sh
+    ports:
+      - '127.0.0.1:3011:8788' # only Caddy on this host reaches it (relay/kst has 3010)
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 256m # 16 tiles in memory are 46 MB
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options: { max-size: 5m, max-file: '3' }

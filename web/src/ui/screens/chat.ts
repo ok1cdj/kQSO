@@ -7,7 +7,7 @@
 // the way of contest work — Mute and Report. Muted stations are hidden here and everywhere else. Text from the
 // chat is only ever set as text, never as HTML.
 
-import { LiveDb, PROFILES, SKED_DEFAULT, baseCall, combineSources, emptySuggestions, expandSked, isDupe, kstStations, locatorToSet, qrvLabels, readLogFile, roomForBand, unionQrv, viewStations } from '../../core/index'
+import { LiveDb, PROFILES, SKED_DEFAULT, baseCall, combineSources, emptySuggestions, expandSked, isDupe, kstStations, locatorToSet, qrvLabels, readLogFile, apText, roomForBand, unionQrv } from '../../core/index'
 import type { KstEntry, KstRoom, KstSort, KstStation, LogMeta, Qso, SuggestionSource } from '../../core/index'
 import type { KQSOPlatform } from '../../platform/index'
 import type { Screen } from '../app'
@@ -16,11 +16,22 @@ import { el, button, onLongPress } from '../dom'
 import { t } from '../i18n'
 import { KST_SETTINGS, kstConsentPanel, kstReportMailto, kstStatus, notSentWhy } from '../kst'
 import type { KstController } from '../kst'
+import { airHint, airStations } from '../station-air'
+import type { StationAirController } from '../station-air'
+import type { MapAim } from './map'
 
 export interface ChatNav {
   back(): void
   /** Back to the log with this line typed in ("OK1ABC JN79US"). */
   toLog(line: string): void
+  /** The map with the path to a station; Back comes with the draft. */
+  toMap(aim: MapAim, draft: ChatDraft): void
+}
+
+/** What was open and being written, for coming back from the map. */
+export interface ChatDraft {
+  readonly line: string
+  readonly detail: { call: string; picked?: KstEntry | undefined } | undefined
 }
 
 /** What the log is on now: the band picks the room and what counts as worked; QRG / mode fill the sked request. */
@@ -67,17 +78,24 @@ export class ChatScreen implements Screen {
   private db: SuggestionSource = emptySuggestions
   private sked = SKED_DEFAULT
   private unsubscribe: (() => void) | undefined
+  private unsubscribeAir: (() => void) | undefined
   private frame = 0
   /** The station whose detail is open; `picked` = the message it was opened from (for Report). */
-  private detail: { call: string; picked?: KstEntry | undefined } | undefined
+  private detail: ChatDraft['detail']
+  private gone = false // left while init() was still reading
 
   constructor(
     private readonly platform: KQSOPlatform,
     private readonly kst: KstController,
+    private readonly air: StationAirController,
     private readonly logId: string,
     private readonly ctx: ChatContext,
     private readonly nav: ChatNav,
-  ) {}
+    draft?: ChatDraft,
+  ) {
+    this.input.value = draft?.line ?? ''
+    this.detail = draft?.detail
+  }
 
   mount(host: HTMLElement): void {
     const bar = el('div', 'bar')
@@ -103,11 +121,15 @@ export class ChatScreen implements Screen {
     this.root.replaceChildren(bar, this.roomsEl, this.statusEl, this.locEl, this.tabsEl, this.toolsEl, this.detailTopEl, this.bodyEl, this.noticeEl, this.composeEl)
     host.replaceChildren(this.root)
     this.unsubscribe = this.kst.subscribe(() => this.schedule())
+    this.unsubscribeAir = this.air.subscribe(() => this.schedule())
     void this.init()
   }
 
   unmount(): void {
+    this.gone = true
     this.unsubscribe?.()
+    this.unsubscribeAir?.()
+    this.air.close()
     cancelAnimationFrame(this.frame)
   }
 
@@ -119,9 +141,13 @@ export class ChatScreen implements Screen {
     const setId = PROFILES[meta.profile].bundledDb
     const useBundled = (await this.platform.getSetting(BUNDLED_DB_SETTING)) !== '0'
     this.db = combineSources(setId && useBundled ? bundledSource(setId) : null, LiveDb.fromText(await this.platform.readCallDb()))
+    if (this.gone) return
+    await this.air.open()
+    if (this.gone) return
     const room = roomForBand(this.ctx.band)
     if (room) this.kst.setRoom(room)
     if (!this.kst.wanted && this.kst.link !== 'on') await this.kst.connect(meta.myCall)
+    if (this.gone) return
     this.render()
     this.input.focus({ preventScroll: true })
   }
@@ -156,6 +182,14 @@ export class ChatScreen implements Screen {
     }
     this.input.placeholder = this.detail ? t('kst.placeholderTo', { call: this.detail.call }) : t('kst.placeholder')
     this.placeCompose()
+    const view = k.view
+    const all = kstStations(k.chat, this.meta?.myGrid ?? '', (c) => this.worked(c)).filter((s) => !k.isMuted(s.call))
+    const shown = airStations(this.air, all, view, {
+      grid: this.meta?.myGrid ?? '',
+      band: this.ctx.band,
+      qrv: (c) => unionQrv(this.db.lookup(baseCall(c))?.qrv, k.qrvOf(c)),
+      also: this.detail && k.chat.users.get(this.detail.call)?.loc,
+    })
     if (this.detail) return this.renderDetail(this.detail.call, this.detail.picked)
     const unread = k.unread > 0 ? ` (${k.unread})` : ''
     this.tabsEl.replaceChildren(
@@ -163,7 +197,7 @@ export class ChatScreen implements Screen {
       this.toggle(t('kst.stations'), tab === 'stations', () => (tab = 'stations')),
     )
     if (tab === 'messages') this.renderMessages()
-    else this.renderStations()
+    else this.renderStations(shown)
   }
 
   /** ON4KST has me in another locator than the log: say so, one tap sends /SETLOC. */
@@ -236,7 +270,7 @@ export class ChatScreen implements Screen {
     return li
   }
 
-  private renderStations(): void {
+  private renderStations(shown: readonly KstStation[]): void {
     const k = this.kst
     const v = k.view
     // The active sort again = the other direction.
@@ -249,8 +283,10 @@ export class ChatScreen implements Screen {
       sortBtn('loc', 'LOC'),
       sortBtn('km', 'km'),
       sortBtn('az', 'az°'),
+      ...(this.air.enabled ? [sortBtn('air', 'AS')] : []),
       this.toggle(t('kst.hideWorked'), v.hideWorked, () => k.setView({ hideWorked: !v.hideWorked })),
       this.toggle(t('kst.hideAway'), v.hideAway, () => k.setView({ hideAway: !v.hideAway })),
+      ...(this.air.enabled ? [this.toggle(t('air.only'), v.onlyAir, () => k.setView({ onlyAir: !v.onlyAir }))] : []),
     ]
     // The buttons go before the km fields without moving them (a moved input loses focus).
     if (this.kmEl.parentNode !== this.toolsEl) {
@@ -259,14 +295,25 @@ export class ChatScreen implements Screen {
     }
     while (this.toolsEl.firstChild !== this.kmEl) this.toolsEl.firstChild!.remove()
     this.kmEl.before(...tools)
-    const all = kstStations(k.chat, this.meta?.myGrid ?? '', (c) => this.worked(c))
-    const shown = viewStations(all.filter((s) => !k.isMuted(s.call)), v)
     const table = el('table', 'chat-stations')
-    for (const s of shown) table.append(this.stationRow(s))
+    // Narrow: no room beside the buttons, so the aircraft goes under the call.
+    const narrow = this.root.clientWidth < 600
+    for (const s of shown) {
+      const row = this.stationRow(s, narrow)
+      table.append(row)
+      if (!narrow || !s.air) continue
+      row.classList.add('chat-st--air')
+      const under = el('tr')
+      const td = el('td')
+      td.colSpan = row.children.length
+      td.append(airHint(s.air, 'btn btn--small', () => this.toMap(s)))
+      under.append(td)
+      table.append(under)
+    }
     this.bodyEl.replaceChildren(table)
   }
 
-  private stationRow(s: KstStation): HTMLElement {
+  private stationRow(s: KstStation, narrow: boolean): HTMLElement {
     const tr = el('tr', ['chat-st', s.worked ? 'chat-st--worked' : '', s.away ? 'chat-st--away' : '', s.isNew ? 'chat-st--new' : ''].filter(Boolean).join(' '))
     const call = el('td', 'chat-st-call', s.call)
     tr.append(
@@ -278,8 +325,9 @@ export class ChatScreen implements Screen {
       el('td', 'chat-st-name', s.name),
     )
     const acts = el('td', 'chat-st-acts')
+    if (s.air && !narrow) acts.append(airHint(s.air, 'btn btn--small', () => this.toMap(s)))
     acts.append(
-      button(t('kst.sked'), () => this.address(s.call, this.skedText()), 'btn btn--small'),
+      button(t('kst.sked'), () => this.address(s.call, this.skedText(s.loc)), 'btn btn--small'),
       button(t('kst.toLog'), () => this.toLog(s), 'btn btn--small'),
     )
     const more = button('⋯', () => this.openDetail(s.call), 'btn btn--small chat-st-more')
@@ -350,11 +398,13 @@ export class ChatScreen implements Screen {
     const acts = el('div', 'segmented')
     acts.append(
       button(t('kst.sked'), () => {
-        this.input.value = this.skedText()
+        this.input.value = this.skedText(s?.loc)
         this.input.focus()
       }, 'btn btn--small'),
     )
     if (s) acts.append(button(t('kst.toLog'), () => this.toLog(s), 'btn btn--small'))
+    const ap = s && this.air.get(s.loc)
+    if (ap) acts.append(airHint(ap, 'btn btn--small', () => this.toMap(s)))
 
     const list = el('ol', 'chat-msgs')
     list.append(...msgs.map((m) => this.messageRow(m, m === picked)))
@@ -389,9 +439,13 @@ export class ChatScreen implements Screen {
     return isDupe(this.qsos, call, band, contest ? undefined : this.ctx.mode)
   }
 
-  private skedText(): string {
+  private toMap(s: { call: string; loc: string }): void {
+    this.nav.toMap({ call: baseCall(s.call), loc: s.loc, band: this.ctx.band }, { line: this.input.value, detail: this.detail })
+  }
+
+  private skedText(loc: string | undefined): string {
     const c = this.ctx
-    return expandSked(this.sked, { qrgMHz: c.freqMHz, skedQrg: this.kst.skedQrg(c.band), mode: c.mode, loc: this.meta?.myGrid ?? '' })
+    return expandSked(this.sked, { qrgMHz: c.freqMHz, skedQrg: this.kst.skedQrg(c.band), mode: c.mode, loc: this.meta?.myGrid ?? '', ap: apText(loc ? this.air.get(loc) : undefined) })
   }
 
   /** "@CALL " (+ text) into the line, ready to finish and send. */
